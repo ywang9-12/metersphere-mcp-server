@@ -1,0 +1,18 @@
+server:
+  port: 8000
+
+spring:
+  mvc:
+    async:
+      request-timeout: 60000
+  ai:
+    mcp:
+      server:
+        type: ASYNC
+        name: metersphere-mcp-server
+        version: 2.10.18
+        # 使用 MCP Streamable HTTP 传输协议（替代已废弃的 HTTP + SSE）
+        protocol: STREAMABLE
+        streamable-http:
+          # 客户端通过 http://host:8000/mcp 访问该端点
+          mcp-endpoint: /mcp
