@@ -1,7 +1,5 @@
 package io.metersphere.mcp.server.client;
 
-import com.fasterxml.jackson.databind.JsonNode;
-import io.metersphere.mcp.server.utils.JSON;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -15,12 +13,9 @@ import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
 import java.time.Duration;
-import java.util.ArrayList;
-import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * MeterSphere HTTP 客户端。
@@ -37,24 +32,12 @@ public class MsHttpClient {
 
     private static final Logger log = LoggerFactory.getLogger(MsHttpClient.class);
 
-    /**
-     * 服务前缀的探测顺序：优先按“经 MeterSphere 网关/nginx 访问”尝试。
-     */
-    private static final List<String> PREFIX_CANDIDATES = List.of(
-            URLConstants.TEST_TRACK_SERVICE_PREFIX,
-            URLConstants.API_SERVICE_PREFIX,
-            "");
-
     private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(60);
     private static final String CONTENT_TYPE_JSON = "application/json";
 
-    /**
-     * 最近探测成功的“基础地址 → 服务前缀”映射。
-     */
-    private static final AtomicReference<ResolvedRoute> RESOLVED_ROUTE = new AtomicReference<>();
-
     private static final HttpClient HTTP_CLIENT = HttpClient.newBuilder()
             .connectTimeout(Duration.ofSeconds(10))
+            .followRedirects(HttpClient.Redirect.NEVER)
             .build();
 
     private MsHttpClient() {
@@ -91,19 +74,19 @@ public class MsHttpClient {
             String base = normalizeBase(config.meterSphereAddress());
             String boundary = "----MeterSphereMcp" + UUID.randomUUID().toString().replace("-", "");
             byte[] body = buildMultipartJson(boundary, partName, json);
+            String url = base + path;
 
-            List<String> failures = new ArrayList<>();
-            for (Candidate candidate : candidates(base, path)) {
-                HttpResponse<String> response = sendMultipart(candidate.url(), boundary, body, config);
-                int statusCode = response.statusCode();
-                if (isPathMismatch(statusCode, response.body())) {
-                    failures.add(candidate.url() + " -> HTTP " + statusCode);
-                    continue;
-                }
-                cache(base, candidate.prefix());
-                return format(response);
+            HttpResponse<String> response;
+            try {
+                response = sendMultipart(url, boundary, body, config);
+            } catch (IOException e) {
+                log.error("请求 MeterSphere multipart 接口连接失败: url={}", url, e);
+                return "无法连接到 MeterSphere 服务（" + base + "），请确认服务地址、端口及网络可达性。请求地址：" + url;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "请求失败: 请求被中断";
             }
-            return "未找到 MeterSphere 接口，已尝试的请求地址：" + String.join(" | ", failures);
+            return format(response);
         } catch (IllegalArgumentException e) {
             log.warn("MeterSphere multipart 请求参数不合法: {}", e.getMessage());
             return "请求失败: " + e.getMessage();
@@ -125,24 +108,23 @@ public class MsHttpClient {
         try {
             ServerConfig config = validateConfig();
             String base = normalizeBase(config.meterSphereAddress());
+            String url = base + path;
 
-            List<String> failures = new ArrayList<>();
-            for (Candidate candidate : candidates(base, path)) {
-                HttpResponse<String> response = send(method, candidate.url(), requestBody, config);
-                int statusCode = response.statusCode();
-
-                if (isPathMismatch(statusCode, response.body())) {
-                    failures.add(candidate.url() + " -> HTTP " + statusCode);
-                    continue;
-                }
-
-                cache(base, candidate.prefix());
-                return format(response);
+            HttpResponse<String> response;
+            try {
+                response = send(method, url, requestBody, config);
+            } catch (IOException e) {
+                log.error("请求 MeterSphere 接口连接失败: url={}", url, e);
+                return "无法连接到 MeterSphere 服务（" + base + "），请确认：\n"
+                        + "1. 服务地址是否正确（当前: " + base + "）\n"
+                        + "2. 服务是否已启动、端口是否正确\n"
+                        + "3. MCP Server 到 MeterSphere 的网络是否可达\n"
+                        + "请求地址：" + url;
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                return "请求失败: 请求被中断";
             }
-
-            log.warn("未找到 MeterSphere 接口，已尝试: {}", failures);
-            return "未找到 MeterSphere 接口，请确认 meterSphereUrl 填写的是平台访问地址（如 http://192.168.1.10:8081），"
-                    + "且接口路径与平台版本匹配。已尝试的请求地址：" + String.join(" | ", failures);
+            return format(response);
         } catch (IllegalArgumentException e) {
             log.warn("MeterSphere 请求参数不合法: {}", e.getMessage());
             return "请求失败: " + e.getMessage();
@@ -201,38 +183,6 @@ public class MsHttpClient {
     }
 
     /**
-     * 构造待尝试的请求地址，已探测成功过的前缀优先。
-     */
-    private static List<Candidate> candidates(String base, String path) {
-        String normalized = path.startsWith("/") ? path : "/" + path;
-
-        List<String> prefixes = new ArrayList<>();
-        ResolvedRoute cached = RESOLVED_ROUTE.get();
-        if (cached != null && base.equals(cached.base())) {
-            prefixes.add(cached.prefix());
-        }
-        for (String prefix : PREFIX_CANDIDATES) {
-            if (!prefixes.contains(prefix)) {
-                prefixes.add(prefix);
-            }
-        }
-
-        List<Candidate> candidates = new ArrayList<>();
-        for (String prefix : prefixes) {
-            candidates.add(new Candidate(prefix, base + prefix + normalized));
-        }
-        return candidates;
-    }
-
-    private static void cache(String base, String prefix) {
-        ResolvedRoute next = new ResolvedRoute(base, prefix);
-        if (!next.equals(RESOLVED_ROUTE.getAndSet(next))) {
-            log.info("MeterSphere 接口访问前缀探测结果: base={}, prefix={}",
-                    base, prefix.isEmpty() ? "(模块内路径)" : prefix);
-        }
-    }
-
-    /**
      * 规范化配置的平台地址，去掉末尾斜杠以及浏览器地址栏带过来的 #、? 片段。
      * 仅允许 http/https，并拒绝在地址中内嵌用户名密码。
      */
@@ -283,49 +233,16 @@ public class MsHttpClient {
         if (uri.getRawUserInfo() != null) {
             throw new IllegalArgumentException("服务地址不能包含用户名或密码");
         }
+        // 去掉尾部 /api 路径段：agent 可能传 http://host:8081/api，
+        // 会导致所有前缀候选拼出 /api/xxx 或 /api/api/xxx，全部 404。
+        // 去掉后由前缀候选（""、/track）负责路由，nginx 按 /track/** 转发到 test-track 服务。
+        if (base.endsWith("/api")) {
+            base = base.substring(0, base.length() - 4);
+            while (base.endsWith("/")) {
+                base = base.substring(0, base.length() - 1);
+            }
+        }
         return base;
-    }
-
-    /**
-     * 判断当前地址是否不可用：路径不存在、方法不匹配，或返回的不是接口响应
-     * （例如被前端路由回退成 index.html）。
-     *
-     * <p>MeterSphere 统一响应结构（含 code/message/data）的 404 属于业务错误，
-     * 必须原样透传，不能当成服务前缀错误继续探测，否则会丢失 v11 要求的错误响应体。</p>
-     */
-    private static boolean isPathMismatch(int statusCode, String body) {
-        if (statusCode >= HttpURLConnection.HTTP_MULT_CHOICE && statusCode < HttpURLConnection.HTTP_BAD_REQUEST) {
-            return true;
-        }
-        if (statusCode == HttpURLConnection.HTTP_NOT_FOUND) {
-            return !isMeterSphereBusinessError(body);
-        }
-        if (statusCode == HttpURLConnection.HTTP_BAD_METHOD) {
-            return true;
-        }
-        return statusCode < HttpURLConnection.HTTP_BAD_REQUEST && !looksLikeJson(body);
-    }
-
-    private static boolean isMeterSphereBusinessError(String body) {
-        if (!looksLikeJson(body)) {
-            return false;
-        }
-        try {
-            JsonNode node = JSON.parseObject(body, JsonNode.class);
-            return node != null && node.isObject()
-                    && node.has("code")
-                    && (node.has("message") || node.has("data"));
-        } catch (RuntimeException e) {
-            return false;
-        }
-    }
-
-    private static boolean looksLikeJson(String body) {
-        if (StringUtils.isBlank(body)) {
-            return true;
-        }
-        String trimmed = body.trim();
-        return trimmed.startsWith("{") || trimmed.startsWith("[");
     }
 
     private static String format(HttpResponse<String> response) {
@@ -370,15 +287,6 @@ public class MsHttpClient {
         } catch (Exception e) {
             throw new MsAuthException("生成签名失败", e);
         }
-    }
-
-    /**
-     * 待尝试的请求地址：服务前缀 + 模块内路径。
-     */
-    private record Candidate(String prefix, String url) {
-    }
-
-    private record ResolvedRoute(String base, String prefix) {
     }
 
     /**

@@ -10,7 +10,6 @@ import java.io.OutputStream;
 import java.net.InetSocketAddress;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -32,73 +31,70 @@ class MsHttpClientTest {
     }
 
     @Test
-    void retriesRoutePrefixesAndSendsCredentialsFromCurrentContext() throws IOException {
-        AtomicInteger attempts = new AtomicInteger();
+    void sendsRequestToDirectPathAndIncludesCredentials() throws IOException {
+        AtomicReference<String> receivedPath = new AtomicReference<>();
         AtomicReference<String> receivedAccessKey = new AtomicReference<>();
         AtomicReference<String> receivedSignature = new AtomicReference<>();
-        AtomicReference<String> receivedPath = new AtomicReference<>();
         configure(exchange -> {
-            attempts.incrementAndGet();
-            String path = exchange.getRequestURI().getPath();
-            if ("/probe".equals(path)) {
-                receivedPath.set(path);
-                receivedAccessKey.set(exchange.getRequestHeaders().getFirst("accessKey"));
-                receivedSignature.set(exchange.getRequestHeaders().getFirst("signature"));
-                respond(exchange, 200, "{\"code\":200,\"data\":\"ok\"}");
-            } else {
-                respond(exchange, 404, "Not Found");
-            }
+            receivedPath.set(exchange.getRequestURI().getPath());
+            receivedAccessKey.set(exchange.getRequestHeaders().getFirst("accessKey"));
+            receivedSignature.set(exchange.getRequestHeaders().getFirst("signature"));
+            respond(exchange, 200, "{\"code\":200,\"data\":\"ok\"}");
         });
 
-        String result = MsHttpClient.get("/probe");
+        // 路径已带前缀（/api 或 /track），MsHttpClient 直接 base + path
+        String result = MsHttpClient.get("/api/definition/get/test-id");
 
         assertThat(result).isEqualTo("{\"code\":200,\"data\":\"ok\"}");
-        assertThat(attempts.get()).isEqualTo(3);
-        assertThat(receivedPath.get()).isEqualTo("/probe");
+        assertThat(receivedPath.get()).isEqualTo("/api/definition/get/test-id");
         assertThat(receivedAccessKey.get()).isEqualTo(ACCESS_KEY);
         assertThat(receivedSignature.get()).isNotBlank().isNotEqualTo(SECRET_KEY);
     }
 
     @Test
-    void preservesMeterSphereBusinessErrorBodyOnHttp404() throws IOException {
-        AtomicInteger attempts = new AtomicInteger();
+    void doesNotFollowRedirectToInternalAddress() throws IOException {
         configure(exchange -> {
-            attempts.incrementAndGet();
-            respond(exchange, 404, "{\"code\":404,\"message\":\"资源不存在\",\"data\":null}");
+            exchange.getResponseHeaders().set("Location", "http://172.30.10.16:8004/test/case/list");
+            respond(exchange, 302, "");
         });
 
-        String result = MsHttpClient.get("/business-not-found");
+        String result = MsHttpClient.get("/track/test/case/list");
+
+        // 不跟随重定向，302 被 format() 当作非成功状态返回
+        assertThat(result).contains("MeterSphere 返回非成功状态");
+        assertThat(result).contains("302");
+    }
+
+    @Test
+    void preservesMeterSphereBusinessErrorBodyOnHttp404() throws IOException {
+        configure(exchange -> respond(exchange, 404, "{\"code\":404,\"message\":\"资源不存在\",\"data\":null}"));
+
+        String result = MsHttpClient.get("/track/test/case/list");
 
         assertThat(result)
                 .contains("MeterSphere 请求失败")
                 .contains("HTTP状态码：404")
                 .contains("资源不存在");
-        assertThat(attempts.get()).isEqualTo(1);
     }
 
     @Test
     void preservesServerErrorStatusAndBodyOnHttp500() throws IOException {
-        AtomicInteger attempts = new AtomicInteger();
-        configure(exchange -> {
-            attempts.incrementAndGet();
-            respond(exchange, 500,
-                    "{\"status\":500,\"error\":\"Internal Server Error\",\"message\":\"Column 'principal' cannot be null\"}");
-        });
+        configure(exchange -> respond(exchange, 500,
+                "{\"status\":500,\"error\":\"Internal Server Error\",\"message\":\"Column 'principal' cannot be null\"}"));
 
-        String result = MsHttpClient.get("/server-error");
+        String result = MsHttpClient.get("/track/test/plan/get/plan-1");
 
         assertThat(result)
                 .contains("MeterSphere 服务端错误")
                 .contains("HTTP状态码：500")
                 .contains("Column 'principal' cannot be null");
-        assertThat(attempts.get()).isEqualTo(1);
     }
 
     @Test
     void reportsEmptyErrorBodyExplicitly() throws IOException {
         configure(exchange -> respond(exchange, 502, ""));
 
-        assertThat(MsHttpClient.get("/empty-error"))
+        assertThat(MsHttpClient.get("/track/test/case/list"))
                 .contains("HTTP状态码：502")
                 .contains("<空响应体>");
     }
@@ -111,6 +107,11 @@ class MsHttpClientTest {
                 .isEqualTo("https://metersphere.example.test/base");
         assertThat(MsHttpClient.normalizeBase("http://[::1]:8081/"))
                 .isEqualTo("http://[::1]:8081");
+        // 去掉尾部 /api：agent 可能传 http://host:8081/api
+        assertThat(MsHttpClient.normalizeBase("http://10.246.116.155:8081/api"))
+                .isEqualTo("http://10.246.116.155:8081");
+        assertThat(MsHttpClient.normalizeBase("http://10.246.116.155:8081/api/"))
+                .isEqualTo("http://10.246.116.155:8081");
 
         assertThatThrownBy(() -> MsHttpClient.normalizeBase(" "))
                 .isInstanceOf(IllegalArgumentException.class)
@@ -133,10 +134,20 @@ class MsHttpClientTest {
     }
 
     @Test
+    void reportsConnectionRefusedClearly() {
+        ServerConfigContext.setFallback(ServerConfig.of("http://127.0.0.1:1", ACCESS_KEY, SECRET_KEY));
+
+        String result = MsHttpClient.get("/track/test/case/list");
+
+        assertThat(result).contains("无法连接到 MeterSphere 服务");
+        assertThat(result).contains("127.0.0.1:1");
+    }
+
+    @Test
     void rejectsInvalidMultipartPartName() {
         ServerConfigContext.setFallback(ServerConfig.of("http://127.0.0.1:1", ACCESS_KEY, SECRET_KEY));
 
-        assertThat(MsHttpClient.postMultipartJson("/unused", "request\"\r\nX-Injected: 1", "{}"))
+        assertThat(MsHttpClient.postMultipartJson("/api/automation/update", "request\"\r\nX-Injected: 1", "{}"))
                 .contains("请求失败")
                 .contains("partName");
     }

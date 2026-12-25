@@ -4,6 +4,8 @@ import io.metersphere.mcp.server.client.ServerConfig;
 import io.modelcontextprotocol.common.McpTransportContext;
 import io.modelcontextprotocol.server.McpSyncServerExchange;
 import io.modelcontextprotocol.server.McpTransportContextExtractor;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.ai.chat.model.ToolContext;
 import org.springframework.ai.mcp.McpToolUtils;
 import org.springframework.http.HttpHeaders;
@@ -19,6 +21,8 @@ import java.util.Map;
  * 连接信息随单个请求的 Reactor Context / ToolContext 传递，不保存在进程级静态变量中。</p>
  */
 public final class MeterSphereRequestContext {
+
+    private static final Logger log = LoggerFactory.getLogger(MeterSphereRequestContext.class);
 
     public static final String HEADER_ACCESS_KEY = "accessKey";
     public static final String HEADER_SIGNATURE = "signature";
@@ -41,7 +45,9 @@ public final class MeterSphereRequestContext {
                 || !StringUtils.hasText(meterSphereUrl)) {
             return null;
         }
-        return ServerConfig.of(meterSphereUrl.trim(), accessKey.trim(), secretKey.trim());
+        ServerConfig config = ServerConfig.of(meterSphereUrl.trim(), accessKey.trim(), secretKey.trim());
+        log.info("MCP 请求收到 MeterSphere 连接信息: meterSphereUrl={}", config.meterSphereAddress());
+        return config;
     }
 
     /**

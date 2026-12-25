@@ -13,7 +13,7 @@
 - **负责人保护**：创建场景自动补齐当前用户 `principal`；更新场景默认沿用原负责人。
 - **错误响应透传**：非 2xx 响应保留 HTTP 状态码和 MeterSphere 错误响应体。
 - **请求级凭据隔离**：HTTP 模式下，每个 MCP 请求的 AK/SK/地址经 transport context 传递到工具执行线程，不会跨并发会话串用。
-- **可维护性**：扁平目录、精简 Maven 依赖、统一日志配置，并内置 23 个自动化测试。
+- **可维护性**：扁平目录、精简 Maven 依赖、统一日志配置，并内置 34 个自动化测试。
 
 ## 架构
 
@@ -111,7 +111,7 @@ VS Code 类客户端的 `mcp.json` 示例（字段名以客户端实际版本为
 | `getApiList` | 分页查询指定项目的 API 定义，返回精简字段；默认 10 条/页，最大 100 条/页 |
 | `getApiDetail` | 按 API ID 获取接口定义详情 |
 
-### 功能测试用例与评审（只读）
+### 功能测试用例与评审
 
 | Tool | 说明 |
 | --- | --- |
@@ -122,7 +122,25 @@ VS Code 类客户端的 `mcp.json` 示例（字段名以客户端实际版本为
 | `listReviews` | 分页查询测试用例评审 |
 | `getReview` | 查询评审详情 |
 
-功能用例和评审工具在本项目中保持只读。
+功能用例本身（创建/编辑/删除）保持只读；但支持查询、关联与解除其与自动化测试的关联关系。
+
+#### 用例与自动化关联关系（test_case_test）
+
+| Tool | 说明 |
+| --- | --- |
+| `getTestCaseRelations` | 查询功能用例与自动化测试的关联关系，支持一次传多个用例ID、按 testType 过滤 |
+| `relateTestCase` | 为功能用例添加自动化测试关联（写入），已存在的关联自动跳过 |
+| `unrelateTestCase` | 解除功能用例与自动化测试的关联（写入），只删除实际存在的关联 |
+
+关联类型 `testType`：`testcase`=接口用例、`automation`=接口场景、`performance`=性能测试、`uiAutomation`=UI场景。ID 参数支持单个ID、逗号/分号/空白分隔或 JSON 数组字符串，单次最多 200 个。
+
+#### 测试计划功能用例导出
+
+| Tool | 说明 |
+| --- | --- |
+| `exportTestPlanCases` | 将测试计划中的功能用例导出为 Excel(.xlsx)，保存到 MCP Server 所在机器的本地磁盘 |
+
+导出列：用例ID、用例编号、用例名称、所属模块、优先级、用例状态、计划执行结果、维护人、执行人、标签；`includeSteps=true`（默认）时额外导出前置条件、步骤描述、预期结果。未指定 `outputPath` 时写入 `<MCP Server工作目录>/exports/`，文件名带计划名与时间戳，不会覆盖已有文件。
 
 ### 接口自动化场景（读取）
 
@@ -254,7 +272,9 @@ mvn clean verify
 - 凭据日志脱敏、请求头缺失判断；
 - HTTP 前缀探测、AK/动态签名转发、业务 404 透传、500/空错误体透传；
 - 基础地址规范化与危险形式拒绝、ID 路径段编码、multipart part 名称校验；
-- `patchApiScenario` 各 operation、非法 operation、`clazzName` 和多态校验。
+- `patchApiScenario` 各 operation、非法 operation、`clazzName` 和多态校验；
+- 用例关联关系查询/关联/解除（去重跳过、只删已存在、平台错误透传）；
+- 测试计划功能用例导出（Excel 结构、步骤转换、JSON 标签、文件不覆盖、失败明细）。
 
 仓库不包含真实 MeterSphere 环境地址或密钥，自动化测试使用本机临时 HTTP 服务模拟上游。真实平台上的最终写入/执行效果仍需在目标 MeterSphere 2.10.18 环境中用可控测试场景确认。
 
@@ -268,8 +288,8 @@ mvn clean verify
 │   ├── filter/       # MCP 入口请求头校验
 │   ├── listener/     # stdio fallback 初始化
 │   ├── mcp/          # MCP transport context 与请求级 ToolCallback
-│   ├── tools/        # 20 个 MCP 工具及场景 patch 逻辑
-│   └── utils/        # JSON 工具
+│   ├── tools/        # 24 个 MCP 工具及场景 patch 逻辑
+│   └── utils/        # JSON 工具、极简 Excel 写出器
 ├── src/main/resources/
 ├── src/test/java/
 ├── Dockerfile
@@ -286,3 +306,5 @@ docker run --rm -p 8000:8000 metersphere-mcp-server:2.10.18-api-test
 ```
 
 镜像使用 Java 17、多阶段构建和非 root 运行用户。日志写入容器内 `/app/logs`。
+
+> AI生成
