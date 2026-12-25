@@ -1,5 +1,18 @@
 # 变更记录
 
+## v2.10.18-api-test.9 — 2026-12-25
+
+优化查询关联工具（支持项目/计划入口）和导出用例"所属模块"列（nodeId → 模块路径）。
+
+### 改动
+
+- **`getTestCaseRelations` 增加 projectId/planId 入口**：三种查询入口互斥——caseIds（直接传用例ID）、projectId（按项目分页查询用例列表再查关联，自动翻页最多 50 页）、planId（按测试计划不分页查询用例列表再查关联）。区分了项目用例查询（分页 POST `/track/test/case/list/{page}/{size}`）和测试计划用例查询（不分页 GET `/track/test/plan/case/list/all/{planId}`）。
+- **导出"所属模块"列修复**：测试计划用例列表接口只返回 `node_id`（模块ID），不返回 `node_path`（模块路径）。导出时按 projectId 分组调用模块树接口 `GET /track/case/node/list/{projectId}`，遍历树建立 `nodeId → 模块路径` 映射，导出时用路径而非 ID。
+
+### 验证
+
+- `mvn -B test` 通过：39 个测试，0 失败、0 错误（新增 projectId 分页查询、planId 不分页查询、导出模块路径转换测试）。
+
 ## v2.10.18-api-test.8 — 2026-12-25
 
 重构 URL 路由：按 MeterSphere 网关规则直接带前缀，去掉运行时前缀探测。

@@ -20,6 +20,7 @@ import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -147,15 +148,49 @@ public class FunctionalCaseMcpServer {
 
     @Tool(description = "查询 MeterSphere 2.10.18 功能测试用例与自动化测试的关联关系。"
             + "数据来自 test_case_test 表，返回每条关联的 caseId、testType、testTypeLabel、testId、name、num、projectId、projectName、versionName、createTime。"
-            + "支持一次查询多个功能用例，用于核对功能用例和接口用例/接口场景的关联情况。")
+            + "支持三种查询入口（三选一）："
+            + "① caseIds：直接传功能用例ID（单个ID、逗号分隔多个ID或JSON数组），最多200个；"
+            + "② projectId：按项目查询用例列表（分页，自动翻页获取全部），再查每个用例的关联关系；"
+            + "③ planId：按测试计划查询用例列表（不分页，一次返回全部），再查每个用例的关联关系。"
+            + "建议先用 listTestCases 或 exportTestPlanCases 确认用例范围。")
     public String getTestCaseRelations(
-            @ToolParam(description = "功能用例ID，支持单个ID、英文逗号分隔的多个ID，或JSON数组字符串；最多200个") String caseIds,
+            @ToolParam(description = "功能用例ID，支持单个ID、英文逗号分隔的多个ID，或JSON数组字符串；最多200个（与 projectId/planId 三选一）", required = false) String caseIds,
+            @ToolParam(description = "项目ID，按项目查询用例列表（分页）再查关联关系（与 caseIds/planId 三选一）", required = false) String projectId,
+            @ToolParam(description = "测试计划ID，按测试计划查询用例列表（不分页）再查关联关系（与 caseIds/projectId 三选一）", required = false) String planId,
             @ToolParam(description = "关联类型过滤，可选：testcase=接口用例，automation=接口场景，performance=性能测试，uiAutomation=UI场景", required = false) String testType) {
-        if (isBlank(caseIds)) {
-            return "功能用例ID不能为空";
+        // 三种入口互斥，至少传一个
+        boolean hasCaseIds = !isBlank(caseIds);
+        boolean hasProjectId = !isBlank(projectId);
+        boolean hasPlanId = !isBlank(planId);
+        if (!hasCaseIds && !hasProjectId && !hasPlanId) {
+            return "请至少提供一种查询入口：caseIds（用例ID）、projectId（项目ID）或 planId（测试计划ID）";
+        }
+        if ((hasCaseIds && (hasProjectId || hasPlanId)) || (hasProjectId && hasPlanId)) {
+            return "caseIds、projectId、planId 只能选一种查询入口，不能同时传";
         }
         try {
-            List<String> parsedCaseIds = parseIdList(caseIds);
+            List<String> parsedCaseIds;
+            String querySource;
+            if (hasCaseIds) {
+                parsedCaseIds = parseIdList(caseIds);
+                querySource = "caseIds";
+            } else if (hasProjectId) {
+                // 项目用例查询：分页，自动翻页获取全部
+                parsedCaseIds = fetchAllCaseIdsByProject(projectId);
+                querySource = "projectId=" + projectId;
+            } else {
+                // 测试计划用例查询：不分页，一次返回全部
+                parsedCaseIds = fetchAllCaseIdsByPlan(planId);
+                querySource = "planId=" + planId;
+            }
+            if (parsedCaseIds.isEmpty()) {
+                Map<String, Object> empty = new LinkedHashMap<>();
+                empty.put("querySource", querySource);
+                empty.put("caseCount", 0);
+                empty.put("total", 0);
+                empty.put("relations", List.of());
+                return JSON.toFormatJSONString(empty);
+            }
             String typeFilter = isBlank(testType) ? null : normalizeTestType(testType);
 
             List<Map<String, Object>> relations = new ArrayList<>();
@@ -178,6 +213,7 @@ public class FunctionalCaseMcpServer {
             }
 
             Map<String, Object> result = new LinkedHashMap<>();
+            result.put("querySource", querySource);
             result.put("caseCount", parsedCaseIds.size());
             result.put("total", relations.size());
             result.put("relations", relations);
@@ -333,6 +369,10 @@ public class FunctionalCaseMcpServer {
             JsonNode cases = fetchPlanCases(planId);
             String planName = fetchPlanName(planId);
 
+            // 构建 nodeId → nodePath 映射：测试计划用例列表接口只返回 node_id（模块ID），
+            // 不返回 node_path（模块路径）。按 projectId 分组调用模块树接口获取完整路径。
+            Map<String, String> nodePathMap = buildNodePathMap(cases);
+
             List<String> headers = new ArrayList<>(EXPORT_BASE_HEADERS);
             if (withSteps) {
                 headers.addAll(EXPORT_STEP_HEADERS);
@@ -346,7 +386,8 @@ public class FunctionalCaseMcpServer {
                 row.add(text(item, "caseId"));
                 row.add(firstNonBlank(text(item, "customNum"), text(item, "num")));
                 row.add(text(item, "name"));
-                row.add(firstNonBlank(text(item, "nodePath"), text(item, "nodeId")));
+                String nodeId = text(item, "nodeId");
+                row.add(nodePathMap.getOrDefault(nodeId, nodeId));
                 row.add(text(item, "priority"));
                 row.add(labelOf(CASE_STATUS_LABELS, text(item, "caseStatus")));
                 row.add(labelOf(PLAN_CASE_STATUS_LABELS, text(item, "status")));
@@ -412,6 +453,79 @@ public class FunctionalCaseMcpServer {
     // 平台调用与解析
     // ------------------------------------------------------------------
 
+    /**
+     * 构建 nodeId → nodePath 映射。
+     * 测试计划用例列表接口只返回 node_id（模块ID），不返回 node_path（模块路径）。
+     * 按 projectId 分组调用模块树接口，遍历树建立 id → 路径映射。
+     */
+    private static Map<String, String> buildNodePathMap(JsonNode cases) {
+        if (cases == null || cases.isEmpty()) {
+            return Map.of();
+        }
+        // 收集 nodeId → projectId
+        Map<String, String> nodeIdToProject = new HashMap<>();
+        for (JsonNode item : cases) {
+            String nodeId = text(item, "nodeId");
+            String projectId = text(item, "projectId");
+            if (!isBlank(nodeId) && !isBlank(projectId)) {
+            nodeIdToProject.putIfAbsent(nodeId, projectId);
+            }
+        }
+        if (nodeIdToProject.isEmpty()) {
+            return Map.of();
+        }
+        // 按 projectId 分组
+        Map<String, Set<String>> projectToNodes = new HashMap<>();
+        for (Map.Entry<String, String> entry : nodeIdToProject.entrySet()) {
+            projectToNodes.computeIfAbsent(entry.getValue(), k -> new HashSet<>()).add(entry.getKey());
+        }
+        // 对每个 projectId 调用模块树接口
+        Map<String, String> nodePathMap = new HashMap<>();
+        for (Map.Entry<String, Set<String>> entry : projectToNodes.entrySet()) {
+            String projectId = entry.getKey();
+            Set<String> nodeIds = entry.getValue();
+            try {
+                String raw = MsHttpClient.get(URLConstants.TEST_CASE_NODE_LIST + "/"
+                        + MsHttpClient.pathSegment(projectId));
+                if (isPlatformFailure(raw)) {
+                    log.warn("导出时获取模块树失败: projectId={}", projectId);
+                    continue;
+                }
+                JsonNode tree = parsePayload(raw, "查询模块树");
+                if (tree != null && tree.isArray()) {
+                    for (JsonNode node : tree) {
+                        collectNodePaths(node, "", nodeIds, nodePathMap);
+                    }
+                }
+            } catch (Exception e) {
+                log.warn("导出时获取模块树异常: projectId={}, error={}", projectId, e.getMessage());
+            }
+        }
+        return nodePathMap;
+    }
+
+    /**
+     * 递归遍历模块树，将 id → 路径写入映射。
+     */
+    private static void collectNodePaths(JsonNode node, String parentPath, Set<String> targetIds,
+                                         Map<String, String> result) {
+        if (node == null || !node.isObject()) {
+            return;
+        }
+        String id = text(node, "id");
+        String name = text(node, "name");
+        String path = isBlank(parentPath) ? name : parentPath + "/" + name;
+        if (!isBlank(id) && targetIds.contains(id)) {
+            result.put(id, path);
+        }
+        JsonNode children = node.get("children");
+        if (children != null && children.isArray()) {
+            for (JsonNode child : children) {
+                collectNodePaths(child, path, targetIds, result);
+            }
+        }
+    }
+
     private static List<JsonNode> fetchRelations(String caseId) {
         String raw = MsHttpClient.get(URLConstants.TEST_CASE_RELATE_TEST_LIST + "/" + MsHttpClient.pathSegment(caseId));
         if (isPlatformFailure(raw)) {
@@ -430,7 +544,7 @@ public class FunctionalCaseMcpServer {
     }
 
     private static JsonNode fetchPlanCases(String planId) {
-        // MeterSphere 2.10.18 真实接口: GET /test/plan/case/list/all/{planId}，不分页
+        // MeterSphere 2.10.18 真实接口: GET /track/test/plan/case/list/all/{planId}，不分页
         // 对应 TestPlanTestCaseController.getAllCases
         String raw = MsHttpClient.get(URLConstants.TEST_PLAN_CASE_LIST_ALL + "/"
                 + MsHttpClient.pathSegment(planId));
@@ -445,6 +559,72 @@ public class FunctionalCaseMcpServer {
             throw new IllegalArgumentException("查询测试计划功能用例失败: 响应不是数组");
         }
         return payload;
+    }
+
+    /**
+     * 按测试计划获取全部用例ID（不分页，GET /track/test/plan/case/list/all/{planId}）。
+     */
+    private static List<String> fetchAllCaseIdsByPlan(String planId) {
+        JsonNode cases = fetchPlanCases(planId);
+        List<String> ids = new ArrayList<>();
+        for (JsonNode item : cases) {
+            String caseId = text(item, "caseId");
+            if (!isBlank(caseId)) {
+                ids.add(caseId);
+            }
+        }
+        return ids;
+    }
+
+    /**
+     * 按项目获取全部用例ID（分页，自动翻页）。
+     * 项目用例列表接口: POST /track/test/case/list/{page}/{size}，返回 Pager.listObject。
+     */
+    private static List<String> fetchAllCaseIdsByProject(String projectId) {
+        List<String> allIds = new ArrayList<>();
+        int page = 1;
+        int pageSize = 100;
+        while (true) {
+            String path = URLConstants.TEST_CASE_LIST + "/" + page + "/" + pageSize;
+            Map<String, Object> request = new LinkedHashMap<>();
+            request.put("projectId", projectId);
+            String raw = MsHttpClient.post(path, JSON.toJSONString(request));
+            if (isPlatformFailure(raw)) {
+                throw new IllegalArgumentException("获取项目用例列表失败: " + raw);
+            }
+            // 直接从原始响应解析 Pager：data.listObject 为用例列表，data.pageCount 为总页数
+            JsonNode root = JSON.parseObject(raw, JsonNode.class);
+            JsonNode listObject = null;
+            int pageCount = 1;
+            if (root != null && root.isObject() && root.has("data")) {
+                JsonNode data = root.get("data");
+                if (data != null && data.isObject()) {
+                    listObject = data.get("listObject");
+                    JsonNode pc = data.get("pageCount");
+                    if (pc != null && pc.canConvertToInt()) {
+                        pageCount = pc.asInt();
+                    }
+                }
+            }
+            if (listObject == null || !listObject.isArray() || listObject.isEmpty()) {
+                break;
+            }
+            for (JsonNode item : listObject) {
+                String caseId = text(item, "id");
+                if (!isBlank(caseId)) {
+                    allIds.add(caseId);
+                }
+            }
+            if (page >= pageCount) {
+                break;
+            }
+            page++;
+            // 安全限制：最多翻 50 页（5000 条）
+            if (page > 50) {
+                break;
+            }
+        }
+        return allIds;
     }
 
     private static String fetchPlanName(String planId) {

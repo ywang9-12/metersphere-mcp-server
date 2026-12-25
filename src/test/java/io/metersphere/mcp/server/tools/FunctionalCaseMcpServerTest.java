@@ -20,6 +20,7 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
@@ -65,7 +66,7 @@ class FunctionalCaseMcpServerTest {
             }
         });
 
-        String result = tools.getTestCaseRelations("case-1，case-2", "automation");
+        String result = tools.getTestCaseRelations("case-1，case-2", null, null, "automation");
 
         JsonNode json = JSON.parseObject(result, JsonNode.class);
         assertThat(json.path("caseCount").asInt()).isEqualTo(2);
@@ -80,15 +81,86 @@ class FunctionalCaseMcpServerTest {
     }
 
     @Test
-    void getTestCaseRelationsRejectsUnknownTypeAndEmptyIds() {
-        assertThat(tools.getTestCaseRelations("case-1", "api"))
-                .contains("查询用例关联关系失败")
-                .contains("不支持的关联类型");
-        assertThat(tools.getTestCaseRelations(" ", null)).contains("功能用例ID不能为空");
+    void getTestCaseRelationsRejectsUnknownTypeAndRequiresQuerySource() {
+        assertThat(tools.getTestCaseRelations(null, null, null, "api"))
+                .contains("请至少提供一种查询入口");
+        assertThat(tools.getTestCaseRelations(" ", null, null, null))
+                .contains("请至少提供一种查询入口");
+        assertThat(tools.getTestCaseRelations("case-1", "p1", null, null))
+                .contains("只能选一种查询入口");
         assertThatThrownBy(() -> FunctionalCaseMcpServer.parseIdList("{\"id\":\"x\"}"))
                 .isInstanceOf(IllegalArgumentException.class);
         assertThatThrownBy(() -> FunctionalCaseMcpServer.parseIdList(" , "))
                 .isInstanceOf(IllegalArgumentException.class);
+    }
+
+    @Test
+    void queriesRelationsByProjectIdWithPagination() throws IOException {
+        AtomicInteger listCalls = new AtomicInteger();
+        startServer((exchange, path) -> {
+            if (path.contains("/track/test/case/list/") && "POST".equals(exchange.getRequestMethod())) {
+                listCalls.incrementAndGet();
+                if (listCalls.get() == 1) {
+                    // 第一页：2 条
+                    respond(exchange, 200, JSON.toJSONString(Map.of(
+                            "code", 200,
+                            "data", Map.of("listObject", List.of(
+                                    Map.of("id", "case-1", "name", "用例1"),
+                                    Map.of("id", "case-2", "name", "用例2")),
+                            "itemCount", 3, "pageCount", 2))));
+                } else {
+                    // 第二页：1 条
+                    respond(exchange, 200, JSON.toJSONString(Map.of(
+                            "code", 200,
+                            "data", Map.of("listObject", List.of(
+                                    Map.of("id", "case-3", "name", "用例3")),
+                            "itemCount", 3, "pageCount", 2))));
+                }
+            } else if (path.endsWith("/track/test/case/relate/test/list/case-1")) {
+                respond(exchange, 200, JSON.toJSONString(List.of(
+                        Map.of("testCaseId", "case-1", "testId", "api-1", "testType", "testcase", "name", "接口1"))));
+            } else if (path.endsWith("/track/test/case/relate/test/list/case-2")) {
+                respond(exchange, 200, "[]");
+            } else if (path.endsWith("/track/test/case/relate/test/list/case-3")) {
+                respond(exchange, 200, JSON.toJSONString(List.of(
+                        Map.of("testCaseId", "case-3", "testId", "sc-1", "testType", "automation", "name", "场景1"))));
+            } else {
+                respond(exchange, 404, "Not Found");
+            }
+        });
+
+        String result = tools.getTestCaseRelations(null, "p1", null, null);
+
+        assertThat(listCalls.get()).isEqualTo(2); // 分页翻了两页
+        JsonNode json = JSON.parseObject(result, JsonNode.class);
+        assertThat(json.path("querySource").asText()).isEqualTo("projectId=p1");
+        assertThat(json.path("caseCount").asInt()).isEqualTo(3);
+        assertThat(json.path("total").asInt()).isEqualTo(2);
+    }
+
+    @Test
+    void queriesRelationsByPlanIdWithoutPagination() throws IOException {
+        startServer((exchange, path) -> {
+            if (path.endsWith("/track/test/plan/case/list/all/plan-1") && "GET".equals(exchange.getRequestMethod())) {
+                respond(exchange, 200, JSON.toJSONString(List.of(
+                        Map.of("caseId", "case-1", "name", "计划用例1"),
+                        Map.of("caseId", "case-2", "name", "计划用例2"))));
+            } else if (path.endsWith("/track/test/case/relate/test/list/case-1")) {
+                respond(exchange, 200, JSON.toJSONString(List.of(
+                        Map.of("testCaseId", "case-1", "testId", "api-1", "testType", "testcase", "name", "接口1"))));
+            } else if (path.endsWith("/track/test/case/relate/test/list/case-2")) {
+                respond(exchange, 200, "[]");
+            } else {
+                respond(exchange, 404, "Not Found");
+            }
+        });
+
+        String result = tools.getTestCaseRelations(null, null, "plan-1", null);
+
+        JsonNode json = JSON.parseObject(result, JsonNode.class);
+        assertThat(json.path("querySource").asText()).isEqualTo("planId=plan-1");
+        assertThat(json.path("caseCount").asInt()).isEqualTo(2);
+        assertThat(json.path("total").asInt()).isEqualTo(1);
     }
 
     @Test
@@ -199,7 +271,8 @@ class FunctionalCaseMcpServerTest {
                                 Map.entry("name", "登录<成功&>"),
                                 Map.entry("customNum", "C-001"),
                                 Map.entry("num", "1001"),
-                                Map.entry("nodePath", "根/登录"),
+                                Map.entry("nodeId", "node-login"),
+                                Map.entry("projectId", "p1"),
                                 Map.entry("priority", "P0"),
                                 Map.entry("caseStatus", "Underway"),
                                 Map.entry("status", "Pass"),
@@ -211,12 +284,20 @@ class FunctionalCaseMcpServerTest {
                                 Map.entry("caseId", "case-2"),
                                 Map.entry("name", "退出"),
                                 Map.entry("num", "1002"),
-                                Map.entry("nodePath", "根/退出"),
+                                Map.entry("nodeId", "node-logout"),
+                                Map.entry("projectId", "p1"),
                                 Map.entry("priority", "P1"),
                                 Map.entry("caseStatus", "Completed"),
                                 Map.entry("status", "Prepare"),
                                 Map.entry("maintainer", "u-1"),
                                 Map.entry("tags", "tag1")))));
+            } else if (path.endsWith("/track/case/node/list/p1")) {
+                // 模块树：node-login → 根/登录，node-logout → 根/退出
+                List<Map<String, Object>> children = List.of(
+                        Map.of("id", "node-login", "name", "登录"),
+                        Map.of("id", "node-logout", "name", "退出"));
+                respond(exchange, 200, JSON.toJSONString(List.of(
+                        Map.of("id", "root", "name", "根", "children", children))));
             } else if (path.endsWith("/track/test/plan/get/plan-1")) {
                 respond(exchange, 200, "{\"code\":200,\"data\":{\"id\":\"plan-1\",\"name\":\"回归计划/一期\"}}");
             } else if (path.endsWith("/track/test/case/get/step/case-1")) {
@@ -259,6 +340,9 @@ class FunctionalCaseMcpServerTest {
                 .contains("预期结果")
                 .contains("登录&lt;成功&amp;&gt;")
                 .contains("根/登录")
+                .contains("根/退出")
+                .doesNotContain("node-login")
+                .doesNotContain("node-logout")
                 .contains("P0")
                 .contains("进行中")
                 .contains("通过")
