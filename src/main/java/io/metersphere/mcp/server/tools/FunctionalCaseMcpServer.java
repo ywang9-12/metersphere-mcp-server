@@ -379,11 +379,16 @@ public class FunctionalCaseMcpServer {
             }
 
             List<List<String>> rows = new ArrayList<>();
+            List<String> caseIds = new ArrayList<>();
             int stepFetchFailures = 0;
             boolean stepFetchDisabled = false;
             for (JsonNode item : cases) {
                 List<String> row = new ArrayList<>(headers.size());
-                row.add(text(item, "caseId"));
+                String caseId = text(item, "caseId");
+                row.add(caseId);
+                if (!isBlank(caseId)) {
+                    caseIds.add(caseId);
+                }
                 row.add(firstNonBlank(text(item, "customNum"), text(item, "num")));
                 row.add(text(item, "name"));
                 String nodeId = text(item, "nodeId");
@@ -399,7 +404,6 @@ public class FunctionalCaseMcpServer {
                     String prerequisite = "";
                     String stepDescription = "";
                     String expectedResult = "";
-                    String caseId = text(item, "caseId");
                     if (!isBlank(caseId)) {
                         try {
                             JsonNode stepPayload = fetchCaseStep(caseId);
@@ -437,6 +441,7 @@ public class FunctionalCaseMcpServer {
             result.put("planId", planId);
             result.put("planName", isBlank(planName) ? null : planName);
             result.put("caseCount", rows.size());
+            result.put("caseIds", caseIds);
             result.put("includeSteps", withSteps);
             result.put("file", target.toAbsolutePath().normalize().toString());
             result.put("columns", headers);

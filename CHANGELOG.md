@@ -1,5 +1,17 @@
 # 变更记录
 
+## v2.10.18-api-test.11 — 2026-12-31
+
+`exportTestPlanCases` JSON 响应中新增 `caseIds` 数组，方便 agent 后续用 caseIds 查关联。
+
+### 改动
+
+- **`exportTestPlanCases`**：导出时收集全部用例ID，JSON 响应新增 `caseIds` 数组（导出内部已获取全部用例，直接透传）。agent 可用 caseIds 调 `getTestCaseRelations` 查关联，或直接用 `exportPlanCaseRelations` 一步导出关联 Excel。
+
+### 验证
+
+- `mvn -B test` 通过：40 个测试，0 失败、0 错误。
+
 ## v2.10.18-api-test.10 — 2026-12-25
 
 新增 `exportPlanCaseRelations` 工具：一步导出测试计划用例与自动化关联关系 Excel。

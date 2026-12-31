@@ -325,6 +325,7 @@ class FunctionalCaseMcpServerTest {
         JsonNode json = JSON.parseObject(result, JsonNode.class);
         assertThat(json.path("planName").asText()).isEqualTo("回归计划/一期");
         assertThat(json.path("caseCount").asInt()).isEqualTo(2);
+        assertThat(json.path("caseIds").toString()).isEqualTo("[\"case-1\",\"case-2\"]");
         assertThat(json.path("includeSteps").asBoolean()).isTrue();
         assertThat(json.has("stepFetchFailures")).isFalse();
 
