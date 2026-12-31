@@ -1,5 +1,17 @@
 # 变更记录
 
+## v2.10.18-api-test.12 — 2026-12-31
+
+`getTestCaseRelations` 新增 `testIds` 参数，支持反查：某个自动化场景关联了哪些功能用例。
+
+### 改动
+
+- **`testIds` 参数**：可选，传自动化测试ID（接口用例/场景/性能/UI），支持逗号分隔多个或JSON数组。传入后在本地过滤关联结果，只返回 testId 在列表中的记录。典型用法：传 `planId` + `testIds=sc-1`，查出计划内哪些功能用例关联了场景 sc-1。
+
+### 验证
+
+- `mvn -B test` 通过：41 个测试，0 失败、0 错误（新增 `filtersRelationsByTestIds` 测试）。
+
 ## v2.10.18-api-test.11 — 2026-12-31
 
 `exportTestPlanCases` JSON 响应中新增 `caseIds` 数组，方便 agent 后续用 caseIds 查关联。

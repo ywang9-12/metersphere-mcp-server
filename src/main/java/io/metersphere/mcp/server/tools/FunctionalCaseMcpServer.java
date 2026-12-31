@@ -152,11 +152,14 @@ public class FunctionalCaseMcpServer {
             + "① caseIds：直接传功能用例ID（单个ID、逗号分隔多个ID或JSON数组），最多200个；"
             + "② projectId：按项目查询用例列表（分页，自动翻页获取全部），再查每个用例的关联关系；"
             + "③ planId：按测试计划查询用例列表（不分页，一次返回全部），再查每个用例的关联关系。"
+            + "可选 testIds：按自动化测试ID过滤，只返回关联了这些自动化用例的记录（用于反查：某个自动化场景关联了哪些功能用例）。"
+            + "可选 testType：按关联类型过滤。"
             + "建议先用 listTestCases 或 exportTestPlanCases 确认用例范围。")
     public String getTestCaseRelations(
             @ToolParam(description = "功能用例ID，支持单个ID、英文逗号分隔的多个ID，或JSON数组字符串；最多200个（与 projectId/planId 三选一）", required = false) String caseIds,
             @ToolParam(description = "项目ID，按项目查询用例列表（分页）再查关联关系（与 caseIds/planId 三选一）", required = false) String projectId,
             @ToolParam(description = "测试计划ID，按测试计划查询用例列表（不分页）再查关联关系（与 caseIds/projectId 三选一）", required = false) String planId,
+            @ToolParam(description = "自动化测试ID（接口用例/场景/性能/UI），按此过滤只返回关联了这些自动化的记录；支持逗号分隔多个或JSON数组", required = false) String testIds,
             @ToolParam(description = "关联类型过滤，可选：testcase=接口用例，automation=接口场景，performance=性能测试，uiAutomation=UI场景", required = false) String testType) {
         // 三种入口互斥，至少传一个
         boolean hasCaseIds = !isBlank(caseIds);
@@ -192,6 +195,7 @@ public class FunctionalCaseMcpServer {
                 return JSON.toFormatJSONString(empty);
             }
             String typeFilter = isBlank(testType) ? null : normalizeTestType(testType);
+            Set<String> testIdFilter = isBlank(testIds) ? null : new LinkedHashSet<>(parseIdList(testIds));
 
             List<Map<String, Object>> relations = new ArrayList<>();
             List<Map<String, Object>> errors = new ArrayList<>();
@@ -200,6 +204,9 @@ public class FunctionalCaseMcpServer {
                     for (JsonNode item : fetchRelations(caseId)) {
                         Map<String, Object> relation = toRelationMap(caseId, item);
                         if (typeFilter != null && !typeFilter.equals(relation.get("testType"))) {
+                            continue;
+                        }
+                        if (testIdFilter != null && !testIdFilter.contains(relation.get("testId"))) {
                             continue;
                         }
                         relations.add(relation);

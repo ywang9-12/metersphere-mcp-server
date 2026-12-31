@@ -66,7 +66,7 @@ class FunctionalCaseMcpServerTest {
             }
         });
 
-        String result = tools.getTestCaseRelations("case-1，case-2", null, null, "automation");
+        String result = tools.getTestCaseRelations("case-1，case-2", null, null, null, "automation");
 
         JsonNode json = JSON.parseObject(result, JsonNode.class);
         assertThat(json.path("caseCount").asInt()).isEqualTo(2);
@@ -82,11 +82,11 @@ class FunctionalCaseMcpServerTest {
 
     @Test
     void getTestCaseRelationsRejectsUnknownTypeAndRequiresQuerySource() {
-        assertThat(tools.getTestCaseRelations(null, null, null, "api"))
+        assertThat(tools.getTestCaseRelations(null, null, null, null, "api"))
                 .contains("请至少提供一种查询入口");
-        assertThat(tools.getTestCaseRelations(" ", null, null, null))
+        assertThat(tools.getTestCaseRelations(" ", null, null, null, null))
                 .contains("请至少提供一种查询入口");
-        assertThat(tools.getTestCaseRelations("case-1", "p1", null, null))
+        assertThat(tools.getTestCaseRelations("case-1", "p1", null, null, null))
                 .contains("只能选一种查询入口");
         assertThatThrownBy(() -> FunctionalCaseMcpServer.parseIdList("{\"id\":\"x\"}"))
                 .isInstanceOf(IllegalArgumentException.class);
@@ -129,7 +129,7 @@ class FunctionalCaseMcpServerTest {
             }
         });
 
-        String result = tools.getTestCaseRelations(null, "p1", null, null);
+        String result = tools.getTestCaseRelations(null, "p1", null, null, null);
 
         assertThat(listCalls.get()).isEqualTo(2); // 分页翻了两页
         JsonNode json = JSON.parseObject(result, JsonNode.class);
@@ -155,12 +155,43 @@ class FunctionalCaseMcpServerTest {
             }
         });
 
-        String result = tools.getTestCaseRelations(null, null, "plan-1", null);
+        String result = tools.getTestCaseRelations(null, null, "plan-1", null, null);
 
         JsonNode json = JSON.parseObject(result, JsonNode.class);
         assertThat(json.path("querySource").asText()).isEqualTo("planId=plan-1");
         assertThat(json.path("caseCount").asInt()).isEqualTo(2);
         assertThat(json.path("total").asInt()).isEqualTo(1);
+    }
+
+    @Test
+    void filtersRelationsByTestIds() throws IOException {
+        startServer((exchange, path) -> {
+            if (path.endsWith("/track/test/plan/case/list/all/plan-1") && "GET".equals(exchange.getRequestMethod())) {
+                respond(exchange, 200, JSON.toJSONString(List.of(
+                        Map.of("caseId", "case-1", "name", "用例1"),
+                        Map.of("caseId", "case-2", "name", "用例2"))));
+            } else if (path.endsWith("/track/test/case/relate/test/list/case-1")) {
+                respond(exchange, 200, JSON.toJSONString(List.of(
+                        Map.of("testCaseId", "case-1", "testId", "api-1", "testType", "testcase", "name", "接口1"),
+                        Map.of("testCaseId", "case-1", "testId", "sc-1", "testType", "automation", "name", "场景1"))));
+            } else if (path.endsWith("/track/test/case/relate/test/list/case-2")) {
+                respond(exchange, 200, JSON.toJSONString(List.of(
+                        Map.of("testCaseId", "case-2", "testId", "sc-1", "testType", "automation", "name", "场景1"))));
+            } else {
+                respond(exchange, 404, "Not Found");
+            }
+        });
+
+        // 只查关联了 sc-1 的用例，应返回 case-1 和 case-2 各一条
+        String result = tools.getTestCaseRelations(null, null, "plan-1", "sc-1", null);
+
+        JsonNode json = JSON.parseObject(result, JsonNode.class);
+        assertThat(json.path("total").asInt()).isEqualTo(2);
+        // case-1 的 sc-1 关联和 case-2 的 sc-1 关联
+        assertThat(json.path("relations").get(0).path("testId").asText()).isEqualTo("sc-1");
+        assertThat(json.path("relations").get(1).path("testId").asText()).isEqualTo("sc-1");
+        // 不应返回 api-1
+        assertThat(json.path("relations").toString()).doesNotContain("api-1");
     }
 
     @Test
