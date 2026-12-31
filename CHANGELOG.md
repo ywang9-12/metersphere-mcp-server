@@ -1,5 +1,23 @@
 # 变更记录
 
+## v2.10.18-api-test.10 — 2026-12-25
+
+新增 `exportPlanCaseRelations` 工具：一步导出测试计划用例与自动化关联关系 Excel。
+
+### 新增
+
+- **`exportPlanCaseRelations`**：入参 `planId` + 可选 `outputPath`。服务端内部完成：
+  1. 取计划下全部用例（GET `/track/test/plan/case/list/all/{planId}`，不分页）
+  2. 按 projectId 分组调用模块树接口，将 `nodeId` 转为模块路径
+  3. 逐条查 `test_case_test` 关联（GET `/track/test/case/relate/test/list/{caseId}`）
+  4. 生成 Excel：用例ID、用例编号、用例名称、所属模块、优先级、用例状态、执行结果、关联类型、关联类型标签、自动化用例ID、自动化用例名称、自动化用例编号
+
+一个用例可能关联多条自动化（多行），无关联记录的用例也导出（自动化列留空）。
+
+### 验证
+
+- `mvn -B test` 通过：40 个测试，0 失败、0 错误（新增 `exportsPlanCaseRelationsToXlsx` 测试，覆盖多关联/无关联/模块路径/状态标签）。
+
 ## v2.10.18-api-test.9 — 2026-12-25
 
 优化查询关联工具（支持项目/计划入口）和导出用例"所属模块"列（nodeId → 模块路径）。

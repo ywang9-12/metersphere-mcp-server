@@ -450,6 +450,96 @@ public class FunctionalCaseMcpServer {
     }
 
     // ------------------------------------------------------------------
+    // 导出测试计划用例关联关系
+    // ------------------------------------------------------------------
+
+    @Tool(description = "将 MeterSphere 2.10.18 测试计划下功能用例与自动化测试的关联关系导出为 Excel(.xlsx)。"
+            + "服务端内部完成：取计划用例（不分页）→ 逐条查 test_case_test 关联 → 生成 Excel。"
+            + "导出列：用例ID、用例编号、用例名称、所属模块、优先级、用例状态、执行结果、"
+            + "关联类型、关联类型标签、自动化用例ID、自动化用例名称、自动化用例编号。"
+            + "一个用例可能关联多条自动化（多行），无关联记录的用例也会导出（自动化列留空）。")
+    public String exportPlanCaseRelations(
+            @ToolParam(description = "测试计划ID") String planId,
+            @ToolParam(description = "导出文件路径（.xlsx），可选；默认保存到 <MCP Server工作目录>/exports/ 下并按计划名与时间戳命名", required = false) String outputPath) {
+        if (isBlank(planId)) {
+            return "测试计划ID不能为空";
+        }
+        try {
+            // 1. 取计划下全部用例（不分页）
+            JsonNode cases = fetchPlanCases(planId);
+            // 2. 构建 nodeId → 模块路径映射
+            Map<String, String> nodePathMap = buildNodePathMap(cases);
+            // 3. 逐条查关联，生成 Excel 行
+            List<String> headers = List.of(
+                    "用例ID", "用例编号", "用例名称", "所属模块", "优先级", "用例状态",
+                    "执行结果", "关联类型", "关联类型标签",
+                    "自动化用例ID", "自动化用例名称", "自动化用例编号");
+
+            List<List<String>> rows = new ArrayList<>();
+            int relationFetchFailures = 0;
+            for (JsonNode item : cases) {
+                String caseId = text(item, "caseId");
+                String caseNum = firstNonBlank(text(item, "customNum"), text(item, "num"));
+                String caseName = text(item, "name");
+                String nodeId = text(item, "nodeId");
+                String modulePath = nodePathMap.getOrDefault(nodeId, nodeId);
+                String priority = text(item, "priority");
+                String caseStatus = labelOf(CASE_STATUS_LABELS, text(item, "caseStatus"));
+                String execStatus = labelOf(PLAN_CASE_STATUS_LABELS, text(item, "status"));
+
+                // 查该用例的关联关系
+                List<JsonNode> relations;
+                try {
+                    relations = fetchRelations(caseId);
+                } catch (IllegalArgumentException e) {
+                    relationFetchFailures++;
+                    log.warn("导出关联关系时查询失败: caseId={}, error={}", caseId, e.getMessage());
+                    relations = List.of();
+                }
+
+                if (relations.isEmpty()) {
+                    // 无关联记录也导出一行，自动化列留空
+                    rows.add(List.of(caseId, caseNum, caseName, modulePath, priority, caseStatus,
+                            execStatus, "", "", "", "", ""));
+                } else {
+                    for (JsonNode rel : relations) {
+                        String testType = text(rel, "testType");
+                        String testTypeLabel = labelOf(TEST_TYPE_LABELS, testType);
+                        String testId = text(rel, "testId");
+                        String autoName = text(rel, "name");
+                        String autoNum = text(rel, "num");
+                        rows.add(List.of(caseId, caseNum, caseName, modulePath, priority, caseStatus,
+                                execStatus, testType, testTypeLabel, testId, autoName, autoNum));
+                    }
+                }
+            }
+
+            // 4. 写 Excel
+            String planName = fetchPlanName(planId);
+            Path target = resolveOutputPath(planId, planName, outputPath);
+            Path parent = target.getParent();
+            if (parent != null) {
+                Files.createDirectories(parent);
+            }
+            SimpleXlsxWriter.write(target, headers, rows);
+
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("planId", planId);
+            result.put("planName", isBlank(planName) ? null : planName);
+            result.put("caseCount", (int) cases.size());
+            result.put("relationCount", rows.size());
+            result.put("file", target.toAbsolutePath().normalize().toString());
+            result.put("columns", headers);
+            if (relationFetchFailures > 0) {
+                result.put("relationFetchFailures", relationFetchFailures);
+            }
+            return JSON.toFormatJSONString(result);
+        } catch (Exception e) {
+            return "导出测试计划用例关联关系失败: " + e.getMessage();
+        }
+    }
+
+    // ------------------------------------------------------------------
     // 平台调用与解析
     // ------------------------------------------------------------------
 

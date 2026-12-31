@@ -422,6 +422,93 @@ class FunctionalCaseMcpServerTest {
     }
 
     @Test
+    void exportsPlanCaseRelationsToXlsx(@TempDir Path tempDir) throws IOException {
+        startServer((exchange, path) -> {
+            if (path.endsWith("/track/test/plan/case/list/all/plan-1") && "GET".equals(exchange.getRequestMethod())) {
+                respond(exchange, 200, JSON.toJSONString(List.of(
+                        Map.ofEntries(
+                                Map.entry("caseId", "case-1"),
+                                Map.entry("name", "登录用例"),
+                                Map.entry("num", "1001"),
+                                Map.entry("nodeId", "node-login"),
+                                Map.entry("projectId", "p1"),
+                                Map.entry("priority", "P0"),
+                                Map.entry("caseStatus", "Underway"),
+                                Map.entry("status", "Pass")),
+                        Map.ofEntries(
+                                Map.entry("caseId", "case-2"),
+                                Map.entry("name", "退出用例"),
+                                Map.entry("num", "1002"),
+                                Map.entry("nodeId", "node-logout"),
+                                Map.entry("projectId", "p1"),
+                                Map.entry("priority", "P1"),
+                                Map.entry("caseStatus", "Completed"),
+                                Map.entry("status", "Prepare")))));
+            } else if (path.endsWith("/track/case/node/list/p1")) {
+                List<Map<String, Object>> children = List.of(
+                        Map.of("id", "node-login", "name", "登录"),
+                        Map.of("id", "node-logout", "name", "退出"));
+                respond(exchange, 200, JSON.toJSONString(List.of(
+                        Map.of("id", "root", "name", "根", "children", children))));
+            } else if (path.endsWith("/track/test/plan/get/plan-1")) {
+                respond(exchange, 200, "{\"code\":200,\"data\":{\"id\":\"plan-1\",\"name\":\"回归计划\"}}");
+            } else if (path.endsWith("/track/test/case/relate/test/list/case-1")) {
+                respond(exchange, 200, JSON.toJSONString(List.of(
+                        Map.of("testCaseId", "case-1", "testId", "api-1", "testType", "testcase",
+                                "name", "登录接口", "num", "2001"),
+                        Map.of("testCaseId", "case-1", "testId", "sc-1", "testType", "automation",
+                                "name", "登录场景", "num", "3001"))));
+            } else if (path.endsWith("/track/test/case/relate/test/list/case-2")) {
+                respond(exchange, 200, "[]");
+            } else {
+                respond(exchange, 404, "Not Found");
+            }
+        });
+
+        Path target = tempDir.resolve("relations.xlsx");
+        String result = tools.exportPlanCaseRelations("plan-1", target.toString());
+
+        JsonNode json = JSON.parseObject(result, JsonNode.class);
+        assertThat(json.path("planName").asText()).isEqualTo("回归计划");
+        assertThat(json.path("caseCount").asInt()).isEqualTo(2);
+        assertThat(json.path("relationCount").asInt()).isEqualTo(3); // case-1 有 2 条关联，case-2 有 0 条 = 3 行
+        assertThat(json.path("columns").toString()).contains("关联类型标签");
+
+        Path exported = Path.of(json.path("file").asText());
+        assertThat(exported).exists();
+        String sheet = readZipEntry(Files.readAllBytes(exported), "xl/worksheets/sheet1.xml");
+        assertThat(sheet)
+                .contains("用例ID")
+                .contains("用例编号")
+                .contains("用例名称")
+                .contains("所属模块")
+                .contains("优先级")
+                .contains("用例状态")
+                .contains("执行结果")
+                .contains("关联类型")
+                .contains("关联类型标签")
+                .contains("自动化用例ID")
+                .contains("自动化用例名称")
+                .contains("自动化用例编号")
+                .contains("登录用例")
+                .contains("退出用例")
+                .contains("根/登录")
+                .contains("根/退出")
+                .contains("P0")
+                .contains("P1")
+                .contains("进行中")
+                .contains("已完成")
+                .contains("通过")
+                .contains("未开始")
+                .contains("接口用例")
+                .contains("接口场景")
+                .contains("登录接口")
+                .contains("登录场景")
+                .contains("2001")
+                .contains("3001");
+    }
+
+    @Test
     void parsesIdsTypesStepsTagsAndFileNames() {
         assertThat(FunctionalCaseMcpServer.parseIdList(" a, b，c; a \nd "))
                 .containsExactly("a", "b", "c", "d");
